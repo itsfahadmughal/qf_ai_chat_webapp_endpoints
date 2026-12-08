@@ -1,8 +1,12 @@
 import type { ChatMessage, LLMProvider } from "./types.js";
 
+type ClaudeContentBlock =
+  | { type: "text"; text: string }
+  | { type: "image"; source: { type: "base64"; media_type: string; data: string } };
+
 type ClaudeMessage = {
   role: "assistant" | "user";
-  content: string | Array<{ type: "text"; text: string }>;
+  content: string | ClaudeContentBlock[];
 };
 
 function buildClaudeMessages(messages: ChatMessage[]) {
@@ -24,7 +28,15 @@ function buildClaudeMessages(messages: ChatMessage[]) {
     }
     claudeMessages.push({
       role: message.role === "assistant" ? "assistant" : "user",
-      content: message.content
+      content: message.role === "user" && message.images?.length
+        ? [
+            { type: "text", text: message.content },
+            ...message.images.map(({ mimeType, base64 }): ClaudeContentBlock => ({
+              type: "image",
+              source: { type: "base64", media_type: mimeType, data: base64 }
+            }))
+          ]
+        : message.content
     });
   }
 

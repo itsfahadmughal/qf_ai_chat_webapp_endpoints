@@ -1,4 +1,10 @@
-export type ChatMessage = { role: "system"|"user"|"assistant"|"tool"; content: string };
+export type ChatImage = { mimeType: string; base64: string };
+
+export type ChatMessage = {
+  role: "system" | "user" | "assistant" | "tool";
+  content: string;
+  images?: ChatImage[];
+};
 
 export interface LLMProvider {
   name: "openai" | "deepseek" | "perplexity" | "claude";

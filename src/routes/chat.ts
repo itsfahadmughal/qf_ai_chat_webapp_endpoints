@@ -15,6 +15,7 @@ import { upsertConversationSummaryExample } from "../lib/training/examples.js";
 import { syncTrainingExamplesToVectorStore } from "../lib/training/vectorStore.js";
 import { ensureDefaultVectorStore } from "../lib/vectorStores.js";
 import { buildAttachmentContext, removeConversationUpload } from "../lib/conversationFiles.js";
+import { prepareChatAttachments } from "../lib/chatAttachments.js";
 
 const prismaAny = prisma as any;
 
@@ -161,6 +162,13 @@ export async function chatRoutes(app: FastifyInstance) {
   app.post("/chat", { preHandler: app.authenticate }, async (req: any, reply) => {
     const { conversationId, promptId: rawPromptId, provider, model, messages, tool, knowledge } = ChatBody.parse(req.body || {});
     if (!messages?.length) return reply.code(400).send({ error: "messages is required" });
+    const attachmentInput = z.array(z.string().trim().min(1).max(128)).max(10).optional()
+      .safeParse(req.body?.attachmentIds);
+    if (!attachmentInput.success) return reply.code(400).send({ error: "invalid_attachment_ids" });
+    const attachmentIds = [...new Set(attachmentInput.data ?? [])];
+    if (attachmentIds.length && (!conversationId || !messages.some((message) => message.role === "user"))) {
+      return reply.code(400).send({ error: "attachments_require_conversation_and_user_message" });
+    }
 
     // 1) Load user (hotelId used for policy)
     const user = await prisma.user.findUnique({
@@ -178,6 +186,24 @@ export async function chatRoutes(app: FastifyInstance) {
       : null;
     if (conversationId && !existingConv) {
       return reply.code(404).send({ error: "Conversation not found" });
+    }
+
+    const selectedAttachments = attachmentIds.length
+      ? await prisma.conversationFile.findMany({
+          where: {
+            id: { in: attachmentIds },
+            conversationId: existingConv.id,
+            hotelId: existingConv.hotelId,
+            userId: user.id
+          },
+          select: {
+            id: true, originalName: true, mimeType: true, storagePath: true,
+            extractedText: true, visionSummary: true
+          }
+        })
+      : [];
+    if (selectedAttachments.length !== attachmentIds.length) {
+      return reply.code(404).send({ error: "attachment_not_found" });
     }
 
     // 3) Hotel provider toggles (allowed set + hotel defaults)
@@ -314,7 +340,22 @@ export async function chatRoutes(app: FastifyInstance) {
     if (summaryForLLM) systemContexts.push(summaryForLLM);
     let messagesForLLM: Array<{ role: string; content: string }> = [];
     let attachmentContextForDB: string | undefined;
-    if (existingConv) {
+    const attachmentsForTurn = selectedAttachments.length
+      ? await prepareChatAttachments(
+          attachmentIds.map((id) => selectedAttachments.find((file) => file.id === id)!),
+          existingConv.id, chosenProvider, chosenModel,
+          (fileId, err) => req.log.warn({ fileId, err }, "Could not read conversation image")
+        )
+      : undefined;
+    if (attachmentsForTurn) {
+      if (!attachmentsForTurn.images.length && !attachmentsForTurn.textContext) {
+        return reply.code(422).send({ error: "attachments_unavailable", attachments: attachmentsForTurn.usage });
+      }
+      if (attachmentsForTurn.textContext) {
+        systemContexts.push(attachmentsForTurn.textContext);
+        attachmentContextForDB = attachmentsForTurn.textContext;
+      }
+    } else if (existingConv) {
       const attachments = await prisma.conversationFile.findMany({
         where: { conversationId: existingConv.id, extractedText: { not: null } },
         orderBy: { createdAt: "asc" },
@@ -543,6 +584,12 @@ export async function chatRoutes(app: FastifyInstance) {
         role: (m.role as "user" | "system" | "assistant" | "tool"),
         content: m.content
       }));
+      if (attachmentsForTurn?.images.length) {
+        // Image-capable adapters preserve user message order. The last user
+        // message is from this request, even if a tool result follows it.
+        const currentUserMessage = [...adapted].reverse().find((message) => message.role === "user");
+        if (currentUserMessage) currentUserMessage.images = attachmentsForTurn.images;
+      }
       result = await p.chat({
         model: chosenModel,
         messages: adapted,
@@ -550,7 +597,10 @@ export async function chatRoutes(app: FastifyInstance) {
         baseURL: baseURLOverride
       });
     } catch (e: any) {
-      return reply.code(500).send({ error: `${chosenProvider} error`, details: String(e?.message ?? e) });
+      return reply.code(500).send({
+        error: `${chosenProvider} error`,
+        details: attachmentsForTurn?.images.length ? "Image chat request failed" : String(e?.message ?? e)
+      });
     }
 
     // 9) Persist conversation & messages
@@ -658,6 +708,7 @@ export async function chatRoutes(app: FastifyInstance) {
       content: result.content,
       usage: result.usage,
       nextSuggestions,
+      ...(attachmentsForTurn && { attachments: attachmentsForTurn.usage }),
       knowledge: knowledgeUsage ?? null
     };
   });

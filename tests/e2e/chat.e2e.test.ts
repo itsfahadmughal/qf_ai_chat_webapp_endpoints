@@ -6,6 +6,7 @@ import path from "node:path";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { registerJWT } from "../../src/auth.js";
+import type { LLMProvider } from "../../src/providers/types.js";
 import {
   prismaMock,
   resetTestState,
@@ -17,7 +18,7 @@ import {
   testState
 } from "./mockPrisma.js";
 
-const mockChat = vi.fn(async () => ({
+const mockChat = vi.fn(async (_options: Parameters<LLMProvider["chat"]>[0]) => ({
   content: "Mock assistant reply",
   usage: { total_tokens: 42 }
 }));
@@ -165,6 +166,63 @@ describe("chat e2e", () => {
     expect(deleteRes.statusCode).toBe(200);
     expect(testState.conversations.find((c) => c.id === conversationId)).toBeUndefined();
     expect(testState.messages.some((m) => m.conversationId === conversationId)).toBe(false);
+  });
+
+  it("uses a selected image for vision, falls back to OCR for text models, and rejects foreign attachments", async () => {
+    const uploadRoot = path.resolve("uploads", "conversations");
+    await mkdir(uploadRoot, { recursive: true });
+    const dir = await mkdtemp(path.join(uploadRoot, "vision-test-"));
+    try {
+      const conversation = createConversationRecord({ hotelId, userId });
+      conversation.id = path.basename(dir);
+      const base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uQAAAAASUVORK5CYII=";
+      const file = path.join(dir, "receipt.png");
+      await writeFile(file, Buffer.from(base64, "base64"));
+      const attachment = {
+        id: "receipt", conversationId: conversation.id, userId, hotelId,
+        mimeType: "image/png", originalName: "receipt.png",
+        storagePath: path.relative(process.cwd(), file), extractedText: "Total: 20 EUR",
+        visionSummary: "Receipt on a desk"
+      };
+      testState.conversationFiles.push(attachment, { ...attachment, id: "foreign", userId: "another-user" });
+
+      const send = (model: string, attachmentIds = [attachment.id]) => app.inject({
+        method: "POST",
+        url: "/chat",
+        headers: { authorization: `Bearer ${userToken}` },
+        payload: {
+          conversationId: conversation.id, model, attachmentIds,
+          messages: [{ role: "user", content: "What is shown?" }],
+          knowledge: { enabled: false }
+        }
+      });
+
+      const rejected = await send("gpt-4o-mini", ["foreign"]);
+      expect(rejected.statusCode).toBe(404);
+      expect(mockChat).not.toHaveBeenCalled();
+
+      const vision = await send("gpt-4o-mini");
+      expect(vision.statusCode).toBe(200);
+      expect(vision.json().attachments).toEqual([{ id: "receipt", mode: "image" }]);
+      expect(mockChat).toHaveBeenLastCalledWith(expect.objectContaining({
+        messages: expect.arrayContaining([{
+          role: "user", content: "What is shown?", images: [{ mimeType: "image/png", base64 }]
+        }])
+      }));
+      expect(JSON.stringify(testState.messages)).not.toContain(base64);
+
+      const fallback = await send("gpt-3.5-turbo");
+      expect(fallback.statusCode, fallback.body).toBe(200);
+      expect(fallback.json().attachments).toEqual([{ id: "receipt", mode: "text" }]);
+      expect(mockChat).toHaveBeenLastCalledWith(expect.objectContaining({
+        messages: expect.arrayContaining([expect.objectContaining({
+          role: "system", content: expect.stringContaining("Total: 20 EUR")
+        })])
+      }));
+      expect(JSON.stringify(mockChat.mock.lastCall)).not.toContain(base64);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("deletes a conversation with attachments and removes its uploaded file", async () => {

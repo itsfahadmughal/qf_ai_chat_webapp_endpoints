@@ -94,7 +94,10 @@ const state = {
   promptCategories: [] as PromptCategoryRecord[],
   conversations: [] as ConversationRecord[],
   messages: [] as MessageRecord[],
-  conversationFiles: [] as { id: string; conversationId: string; storagePath: string }[],
+  conversationFiles: [] as {
+    id: string; conversationId: string; storagePath: string; userId?: string; hotelId?: string;
+    originalName?: string; mimeType?: string; extractedText?: string | null; visionSummary?: string | null;
+  }[],
   toggles: [] as ProviderToggleRecord[],
   preferences: [] as UserPreferenceRecord[],
   vectorStores: [] as VectorStoreRecord[]
@@ -630,6 +633,11 @@ export const prismaMock = {
     }
   },
   message: {
+    async update({ where, data }: any) {
+      const message = state.messages.find((record) => record.id === where.id);
+      if (!message) throw new Error("message not found");
+      return Object.assign(message, data);
+    },
     async findMany({ where = {}, orderBy }: any) {
       let results = state.messages.filter((msg) => messageMatches(msg, where));
       if (orderBy?.createdAt === "asc") {
@@ -669,7 +677,13 @@ export const prismaMock = {
   },
   conversationFile: {
     async findMany({ where }: any) {
-      return state.conversationFiles.filter((file) => file.conversationId === where.conversationId);
+      return state.conversationFiles.filter((file) =>
+        (!where.conversationId || file.conversationId === where.conversationId) &&
+        (!where.id?.in || where.id.in.includes(file.id)) &&
+        (!where.hotelId || file.hotelId === where.hotelId) &&
+        (!where.userId || file.userId === where.userId) &&
+        (!where.extractedText || file.extractedText != null)
+      );
     },
     async deleteMany({ where }: any) {
       const before = state.conversationFiles.length;

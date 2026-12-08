@@ -1,6 +1,6 @@
 import path from "node:path";
 import fs from "node:fs/promises";
-import { createWriteStream } from "node:fs";
+import { constants, createWriteStream } from "node:fs";
 import crypto from "node:crypto";
 import type { MultipartFile } from "@fastify/multipart";
 import pdfParse from "pdf-parse";
@@ -86,20 +86,43 @@ async function ensureConversationDir(conversationId: string) {
   return dir;
 }
 
-export async function removeConversationUpload(conversationId: string, storagePath: string) {
+async function resolveConversationUpload(conversationId: string, storagePath: string) {
   const directory = path.resolve(CONVERSATION_UPLOAD_ROOT, conversationId);
   const file = path.resolve(PROJECT_ROOT, storagePath);
   if (path.dirname(directory) !== CONVERSATION_UPLOAD_ROOT || path.dirname(file) !== directory) {
     throw new Error("Stored file path is outside the conversation upload directory");
   }
 
+  const root = await fs.realpath(CONVERSATION_UPLOAD_ROOT);
+  const realDirectory = await fs.realpath(directory);
+  if (realDirectory !== path.join(root, conversationId)) {
+    throw new Error("Conversation upload directory resolves to an unexpected location");
+  }
+  return path.join(realDirectory, path.basename(file));
+}
+
+export async function readConversationUpload(conversationId: string, storagePath: string, maxBytes: number) {
+  const file = await resolveConversationUpload(conversationId, storagePath);
+  const handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    const root = await fs.realpath(CONVERSATION_UPLOAD_ROOT);
-    const realDirectory = await fs.realpath(directory);
-    if (realDirectory !== path.join(root, conversationId)) {
-      throw new Error("Conversation upload directory resolves to an unexpected location");
+    const info = await handle.stat();
+    if (!info.isFile() || info.size === 0 || info.size > maxBytes) return null;
+    const buffer = Buffer.alloc(info.size + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
+      if (!bytesRead) break;
+      length += bytesRead;
     }
-    await fs.unlink(path.join(realDirectory, path.basename(file)));
+    return length === info.size ? buffer.subarray(0, length) : null;
+  } finally {
+    await handle.close();
+  }
+}
+
+export async function removeConversationUpload(conversationId: string, storagePath: string) {
+  try {
+    await fs.unlink(await resolveConversationUpload(conversationId, storagePath));
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
   }
