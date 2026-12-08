@@ -1,6 +1,8 @@
 import Fastify from "fastify";
 import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
+import { mkdir, mkdtemp, writeFile, stat, rm } from "node:fs/promises";
+import path from "node:path";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { registerJWT } from "../../src/auth.js";
@@ -163,6 +165,37 @@ describe("chat e2e", () => {
     expect(deleteRes.statusCode).toBe(200);
     expect(testState.conversations.find((c) => c.id === conversationId)).toBeUndefined();
     expect(testState.messages.some((m) => m.conversationId === conversationId)).toBe(false);
+  });
+
+  it("deletes a conversation with attachments and removes its uploaded file", async () => {
+    const uploadRoot = path.resolve("uploads", "conversations");
+    await mkdir(uploadRoot, { recursive: true });
+    const dir = await mkdtemp(path.join(uploadRoot, "delete-test-"));
+    try {
+      const conversation = createConversationRecord({ hotelId, userId, title: "With attachments" });
+      conversation.id = path.basename(dir);
+      createMessageRecord({ conversationId: conversation.id, role: "user", content: "With a file" });
+      const file = path.join(dir, "attachment.txt");
+      await writeFile(file, "Attachment");
+      testState.conversationFiles.push(
+        { id: "attachment", conversationId: conversation.id, storagePath: path.relative(process.cwd(), file) },
+        { id: "missing", conversationId: conversation.id, storagePath: path.relative(process.cwd(), path.join(dir, "missing.txt")) }
+      );
+
+      const response = await app.inject({
+        method: "DELETE",
+        url: `/conversations/${conversation.id}`,
+        headers: { authorization: `Bearer ${userToken}` }
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(testState.conversations).toHaveLength(0);
+      expect(testState.messages).toHaveLength(0);
+      expect(testState.conversationFiles).toHaveLength(0);
+      await expect(stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("injects knowledge base context when enabled", async () => {

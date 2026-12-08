@@ -94,6 +94,7 @@ const state = {
   promptCategories: [] as PromptCategoryRecord[],
   conversations: [] as ConversationRecord[],
   messages: [] as MessageRecord[],
+  conversationFiles: [] as { id: string; conversationId: string; storagePath: string }[],
   toggles: [] as ProviderToggleRecord[],
   preferences: [] as UserPreferenceRecord[],
   vectorStores: [] as VectorStoreRecord[]
@@ -112,6 +113,7 @@ export function resetTestState() {
   state.promptCategories = [];
   state.conversations = [];
   state.messages = [];
+  state.conversationFiles = [];
   state.toggles = [];
   state.preferences = [];
   state.vectorStores = [];
@@ -331,7 +333,8 @@ function promptMatches(record: PromptRecord, where: any = {}) {
 }
 
 export const prismaMock = {
-  $transaction: async (operations: any[]) => {
+  $transaction: async (operations: any[] | ((tx: any) => Promise<unknown>)) => {
+    if (typeof operations === "function") return operations(prismaMock);
     for (const op of operations) {
       await op;
     }
@@ -665,8 +668,20 @@ export const prismaMock = {
     }
   },
   conversationFile: {
-    async findMany() {
-      return [];
+    async findMany({ where }: any) {
+      return state.conversationFiles.filter((file) => file.conversationId === where.conversationId);
+    },
+    async deleteMany({ where }: any) {
+      const before = state.conversationFiles.length;
+      state.conversationFiles = state.conversationFiles.filter(
+        (file) => file.conversationId !== where.conversationId || !where.id.in.includes(file.id)
+      );
+      return { count: before - state.conversationFiles.length };
+    }
+  },
+  messageFeedback: {
+    async deleteMany() {
+      return { count: 0 };
     }
   },
   hotelProviderCredential: {

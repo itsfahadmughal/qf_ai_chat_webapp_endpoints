@@ -14,7 +14,7 @@ import { scheduleFineTuneUpload } from "../lib/fineTuning.js";
 import { upsertConversationSummaryExample } from "../lib/training/examples.js";
 import { syncTrainingExamplesToVectorStore } from "../lib/training/vectorStore.js";
 import { ensureDefaultVectorStore } from "../lib/vectorStores.js";
-import { buildAttachmentContext } from "../lib/conversationFiles.js";
+import { buildAttachmentContext, removeConversationUpload } from "../lib/conversationFiles.js";
 
 const prismaAny = prisma as any;
 
@@ -672,11 +672,40 @@ export async function chatRoutes(app: FastifyInstance) {
 
   // Delete a conversation
   app.delete("/conversations/:id", { preHandler: app.authenticate }, async (req: any, reply) => {
-    const { id } = req.params;
-    const owned = await prismaAny.conversation.findFirst({ where: { id, userId: req.user.id } });
-    if (!owned) return reply.code(404).send({ error: "Not found" });
-    await prisma.message.deleteMany({ where: { conversationId: id } });
-    await prismaAny.conversation.delete({ where: { id } });
+    const { id } = req.params as { id: string };
+    const files = await prisma.$transaction(async (tx) => {
+      const owned = await tx.conversation.findFirst({
+        where: { id, userId: req.user.id },
+        select: { id: true }
+      });
+      if (!owned) return null;
+
+      const attachments = await tx.conversationFile.findMany({
+        where: { conversationId: id },
+        select: { id: true, storagePath: true }
+      });
+      // Only delete rows whose disk paths were captured. A concurrent upload
+      // that adds another row will make the final delete fail and roll back.
+      if (attachments.length) {
+        await tx.conversationFile.deleteMany({
+          where: { conversationId: id, id: { in: attachments.map((file) => file.id) } }
+        });
+      }
+      await tx.messageFeedback.deleteMany({ where: { message: { conversationId: id } } });
+      await tx.message.deleteMany({ where: { conversationId: id } });
+      await tx.conversation.delete({ where: { id } });
+      return attachments;
+    });
+    if (!files) return reply.code(404).send({ error: "Not found" });
+
+    for (const file of files) {
+      try {
+        await removeConversationUpload(id, file.storagePath);
+      } catch (err) {
+        req.log.error({ err, conversationId: id, fileId: file.id, storagePath: file.storagePath },
+          "Failed to remove deleted conversation upload");
+      }
+    }
     return { ok: true };
   });
 

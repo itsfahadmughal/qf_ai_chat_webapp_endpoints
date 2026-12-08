@@ -86,6 +86,25 @@ async function ensureConversationDir(conversationId: string) {
   return dir;
 }
 
+export async function removeConversationUpload(conversationId: string, storagePath: string) {
+  const directory = path.resolve(CONVERSATION_UPLOAD_ROOT, conversationId);
+  const file = path.resolve(PROJECT_ROOT, storagePath);
+  if (path.dirname(directory) !== CONVERSATION_UPLOAD_ROOT || path.dirname(file) !== directory) {
+    throw new Error("Stored file path is outside the conversation upload directory");
+  }
+
+  try {
+    const root = await fs.realpath(CONVERSATION_UPLOAD_ROOT);
+    const realDirectory = await fs.realpath(directory);
+    if (realDirectory !== path.join(root, conversationId)) {
+      throw new Error("Conversation upload directory resolves to an unexpected location");
+    }
+    await fs.unlink(path.join(realDirectory, path.basename(file)));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
+}
+
 export async function persistMultipartFile(part: MultipartFile, conversationId: string) {
   const dir = await ensureConversationDir(conversationId);
   const originalName = part.filename || "upload";
