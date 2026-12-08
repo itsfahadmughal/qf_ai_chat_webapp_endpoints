@@ -30,6 +30,31 @@ const MostUsedPromptsQuery = z.object({
 
 const prismaAny = prisma as any;
 
+const ReferencedPromptIds = z.array(z.string().trim().min(1).max(128)).max(50).optional();
+const promptReferences = {
+  orderBy: { position: "asc" },
+  select: { referencedPromptId: true }
+} as const;
+
+function referenceRows(ids: string[]) {
+  return ids.map((referencedPromptId, position) => ({ referencedPromptId, position }));
+}
+
+function withReferencedPromptIds<T extends { references: { referencedPromptId: string }[] }>({
+  references, ...prompt
+}: T) {
+  return { ...prompt, referencedPromptIds: references.map((reference) => reference.referencedPromptId) };
+}
+
+async function referencesBelongToHotel(ids: string[], hotelId: string) {
+  if (!ids.length) return true;
+  const found = await prisma.prompt.findMany({
+    where: { id: { in: ids }, hotelId },
+    select: { id: true }
+  });
+  return found.length === ids.length;
+}
+
 type PromptFeedbackStats = {
   feedbackCount: number;
   likeCount: number;
@@ -114,9 +139,15 @@ export async function promptRoutes(app: FastifyInstance) {
           version: z.string().optional(),
           assignedUserId: z.union([z.string(), z.array(z.string())]).optional(),
           assignedUserIds: z.array(z.string()).optional(),
-          departmentId: z.string().optional()
+          departmentId: z.string().optional(),
+          referencedPromptIds: ReferencedPromptIds
         })
         .parse(req.body);
+
+      const referencedPromptIds = [...new Set(body.referencedPromptIds)];
+      if (!await referencesBelongToHotel(referencedPromptIds, user.hotelId)) {
+        return reply.code(400).send({ error: "Invalid referencedPromptIds for this hotel" });
+      }
 
       // Resolve category
       let resolvedCategoryId: string | null = null;
@@ -172,7 +203,7 @@ export async function promptRoutes(app: FastifyInstance) {
         departmentId = dept.id;
       }
 
-      return prismaAny.prompt.create({
+      const prompt = await prisma.prompt.create({
         data: {
           hotelId: user.hotelId,
           authorId: user.id,
@@ -182,6 +213,9 @@ export async function promptRoutes(app: FastifyInstance) {
           tags: body.tags ?? [],
           version: body.version ?? null,
           departmentId,
+          references: referencedPromptIds.length
+            ? { createMany: { data: referenceRows(referencedPromptIds) } }
+            : undefined,
           assignedUsers: assignedUserIds.length
             ? {
                 connect: assignedUserIds.map((id) => ({ id }))
@@ -189,9 +223,11 @@ export async function promptRoutes(app: FastifyInstance) {
             : undefined
         },
         include: {
+          references: promptReferences,
           assignedUsers: { select: { id: true, email: true } }
         }
       });
+      return withReferencedPromptIds(prompt);
     }
   );
 
@@ -223,6 +259,7 @@ export async function promptRoutes(app: FastifyInstance) {
       },
       orderBy: { updatedAt: "desc" },
       include: {
+        references: promptReferences,
         author: { select: { id: true, email: true } },
         category: { select: { id: true, name: true } },
         assignedUsers: { select: { id: true, email: true } },
@@ -236,7 +273,7 @@ export async function promptRoutes(app: FastifyInstance) {
     return promptRecords.map((prompt: any) => {
       const stats = statsMap.get(prompt.id);
       return {
-        ...prompt,
+        ...withReferencedPromptIds(prompt),
         feedbackCount: stats?.feedbackCount ?? 0,
         usageTag: resolveUsageTag(stats)
       };
@@ -264,6 +301,7 @@ export async function promptRoutes(app: FastifyInstance) {
       },
       orderBy: { updatedAt: "desc" },
       include: {
+        references: promptReferences,
         author: { select: { id: true, email: true } },
         category: { select: { id: true, name: true } },
         assignedUsers: { select: { id: true, email: true } },
@@ -276,7 +314,7 @@ export async function promptRoutes(app: FastifyInstance) {
     return promptRecords.map((prompt: any) => {
       const stats = statsMap.get(prompt.id);
       return {
-        ...prompt,
+        ...withReferencedPromptIds(prompt),
         feedbackCount: stats?.feedbackCount ?? 0,
         usageTag: resolveUsageTag(stats)
       };
@@ -304,6 +342,7 @@ export async function promptRoutes(app: FastifyInstance) {
       },
       orderBy: { updatedAt: "desc" },
       include: {
+        references: promptReferences,
         author: { select: { id: true, email: true } },
         category: { select: { id: true, name: true } },
         assignedUsers: { select: { id: true, email: true } },
@@ -316,7 +355,7 @@ export async function promptRoutes(app: FastifyInstance) {
     return promptRecords.map((prompt: any) => {
       const stats = statsMap.get(prompt.id);
       return {
-        ...prompt,
+        ...withReferencedPromptIds(prompt),
         feedbackCount: stats?.feedbackCount ?? 0,
         usageTag: resolveUsageTag(stats)
       };
@@ -333,6 +372,7 @@ export async function promptRoutes(app: FastifyInstance) {
       where: { hotelId: user.hotelId, categoryId, archived: false },
       orderBy: { updatedAt: "desc" },
       include: {
+        references: promptReferences,
         author: { select: { id: true, email: true } },
         category: { select: { id: true, name: true } },
         assignedUsers: { select: { id: true, email: true } },
@@ -346,7 +386,7 @@ export async function promptRoutes(app: FastifyInstance) {
     return promptRecords.map((prompt: any) => {
       const stats = statsMap.get(prompt.id);
       return {
-        ...prompt,
+        ...withReferencedPromptIds(prompt),
         feedbackCount: stats?.feedbackCount ?? 0,
         usageTag: resolveUsageTag(stats)
       };
@@ -362,6 +402,7 @@ export async function promptRoutes(app: FastifyInstance) {
     const row = await prismaAny.prompt.findFirst({
       where: { id, hotelId: user.hotelId },
       include: {
+        references: promptReferences,
         author: { select: { id: true, email: true } },
         category: { select: { id: true, name: true } },
         assignedUsers: { select: { id: true, email: true } },
@@ -369,7 +410,7 @@ export async function promptRoutes(app: FastifyInstance) {
       }
     });
     if (!row) return reply.code(404).send({ error: "Not found" });
-    return row;
+    return withReferencedPromptIds(row);
   });
 
   // Track prompt usage manually
@@ -445,7 +486,8 @@ export async function promptRoutes(app: FastifyInstance) {
           categoryId: z.string().nullable().optional(),
           assignedUserId: z.union([z.string(), z.array(z.string())]).nullable().optional(),
           assignedUserIds: z.array(z.string()).nullable().optional(),
-          departmentId: z.string().nullable().optional()
+          departmentId: z.string().nullable().optional(),
+          referencedPromptIds: ReferencedPromptIds
         })
         .parse(req.body ?? {});
 
@@ -457,6 +499,16 @@ export async function promptRoutes(app: FastifyInstance) {
 
       // (optional) If you want to restrict to the creator only, uncomment:
       if (existing.authorId !== user.id) return reply.code(403).send({ error: "Only the creator can update this prompt" });
+
+      const referencedPromptIds = body.referencedPromptIds === undefined
+        ? undefined
+        : [...new Set(body.referencedPromptIds)];
+      if (referencedPromptIds && (
+        referencedPromptIds.includes(id) ||
+        !await referencesBelongToHotel(referencedPromptIds, user.hotelId)
+      )) {
+        return reply.code(400).send({ error: "Invalid referencedPromptIds for this hotel or prompt" });
+      }
 
       const data: Record<string, any> = {};
 
@@ -532,24 +584,29 @@ export async function promptRoutes(app: FastifyInstance) {
 
       const hasAssignedUsersUpdate = assignedUsersUpdate !== undefined;
 
-      if (!Object.keys(data).length && !hasAssignedUsersUpdate) {
+      if (!Object.keys(data).length && !hasAssignedUsersUpdate && referencedPromptIds === undefined) {
         return reply.code(400).send({ error: "No fields to update" });
       }
 
-      const updated = await prismaAny.prompt.update({
+      const updated = await prisma.prompt.update({
         where: { id },
         data: {
           ...data,
-          ...(hasAssignedUsersUpdate ? { assignedUsers: assignedUsersUpdate } : {})
+          ...(hasAssignedUsersUpdate ? { assignedUsers: assignedUsersUpdate } : {}),
+          references: referencedPromptIds === undefined ? undefined : {
+            deleteMany: {},
+            createMany: referencedPromptIds.length ? { data: referenceRows(referencedPromptIds) } : undefined
+          }
         },
         include: {
+          references: promptReferences,
           author: { select: { id: true, email: true } },
           category: { select: { id: true, name: true } },
           assignedUsers: { select: { id: true, email: true } },
           department: { select: { id: true, name: true } }
         }
       });
-      return updated;
+      return withReferencedPromptIds(updated);
     }
   );
 
@@ -769,6 +826,7 @@ export async function promptRoutes(app: FastifyInstance) {
     const prompts = await prismaAny.prompt.findMany({
       where: { id: { in: promptIds } },
       include: {
+        references: promptReferences,
         author: { select: { id: true, email: true } },
         category: { select: { id: true, name: true } },
         department: { select: { id: true, name: true } },
@@ -787,6 +845,7 @@ export async function promptRoutes(app: FastifyInstance) {
           id: prompt.id,
           title: prompt.title,
           body: prompt.body,
+          referencedPromptIds: withReferencedPromptIds(prompt).referencedPromptIds,
           tags: prompt.tags,
           version: prompt.version,
           usageCount: entry._sum?.count ?? 0,

@@ -185,9 +185,22 @@ model Prompt {
   feedbackCount    Int               @default(0)
   lastFeedbackAt   DateTime?
   usages           PromptUsage[]     @relation("PromptUsagePrompt")
+  references       PromptReference[] @relation("PromptReferences")
+  referencedBy     PromptReference[] @relation("ReferencedPrompt")
 
   @@index([hotelId, archived])
   @@index([departmentId])
+}
+
+model PromptReference {
+  promptId           String
+  referencedPromptId String
+  position           Int
+  prompt             Prompt @relation("PromptReferences", fields: [promptId], references: [id], onDelete: Cascade)
+  referencedPrompt   Prompt @relation("ReferencedPrompt", fields: [referencedPromptId], references: [id], onDelete: Cascade)
+
+  @@id([promptId, referencedPromptId])
+  @@index([referencedPromptId])
 }
 
 model PromptUsage {

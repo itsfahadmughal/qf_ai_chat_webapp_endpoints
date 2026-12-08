@@ -31,6 +31,7 @@ type PromptRecord = {
   categoryId: string | null;
   departmentId: string | null;
   assignedUserIds: string[];
+  references: { referencedPromptId: string; position: number }[];
   archived: boolean;
   createdAt: Date;
   updatedAt: Date;
@@ -301,6 +302,8 @@ function messageMatches(record: MessageRecord, where: any = {}) {
 }
 
 function promptMatches(record: PromptRecord, where: any = {}) {
+  if (typeof where.id === "string" && record.id !== where.id) return false;
+  if (where.id?.in && !where.id.in.includes(record.id)) return false;
   if (where.hotelId && record.hotelId !== where.hotelId) return false;
   if (where.archived !== undefined && record.archived !== where.archived) return false;
   if (where.categoryId && record.categoryId !== where.categoryId) return false;
@@ -559,6 +562,7 @@ export const prismaMock = {
         assignedUserIds: Array.isArray(data.assignedUsers?.connect)
           ? data.assignedUsers.connect.map((u: any) => u.id)
           : [],
+        references: data.references?.createMany?.data ?? [],
         archived: false,
         createdAt: now,
         updatedAt: now
@@ -577,10 +581,22 @@ export const prismaMock = {
       const prompt = state.prompts.find((p) => promptMatches(p, where));
       return prompt ? promptWithRelations(prompt) : null;
     },
+    async update({ where, data }: any) {
+      const prompt = state.prompts.find((p) => p.id === where.id);
+      if (!prompt) throw new Error("prompt not found");
+      const { references, assignedUsers, ...fields } = data;
+      Object.assign(prompt, fields, { updatedAt: new Date() });
+      if (references) prompt.references = references.createMany?.data ?? [];
+      if (assignedUsers) prompt.assignedUserIds = assignedUsers.set.map((user: any) => user.id);
+      return promptWithRelations(prompt);
+    },
     async delete({ where }: any) {
       const idx = state.prompts.findIndex((p) => p.id === where.id);
       if (idx === -1) throw new Error("prompt not found");
       const [removed] = state.prompts.splice(idx, 1);
+      for (const prompt of state.prompts) {
+        prompt.references = prompt.references.filter((reference) => reference.referencedPromptId !== removed.id);
+      }
       return removed;
     }
   },
