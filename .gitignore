@@ -27,6 +27,9 @@ docker-data/
 # Uploaded files
 uploads/
 
+# Local OCR cache at the repository root
+/*.traineddata
+
 # OS/editor
 .DS_Store
 Thumbs.db
