@@ -104,9 +104,55 @@ describe("chat e2e", () => {
     expect(body.conversationId).toBeDefined();
     expect(body.content).toBe("Mock assistant reply");
     expect(mockChat).toHaveBeenCalledTimes(1);
+    expect(mockChat.mock.lastCall?.[0].messages).toEqual([{ role: "user", content: "Hello assistant" }]);
+    expect(testState.conversations[0].promptId).toBeNull();
     expect(testState.conversations).toHaveLength(1);
     const storedMessages = testState.messages.filter((m) => m.conversationId === body.conversationId);
     expect(storedMessages.some((m) => m.role === "assistant" && m.content === "Mock assistant reply")).toBe(true);
+  });
+
+  it("uses saved prompt text and direct references on each turn without storing them in chat history", async () => {
+    const data = { hotelId, authorId: userId };
+    const reference = await prismaMock.prompt.create({
+      data: { ...data, title: "Tone", body: "Use a warm tone." }
+    });
+    const primary = await prismaMock.prompt.create({
+      data: {
+        ...data, title: "Welcome", body: "Follow the hotel welcome policy.",
+        references: { createMany: { data: [{ referencedPromptId: reference.id, position: 0 }] } }
+      }
+    });
+    const send = (payload: Record<string, unknown>) => app.inject({
+      method: "POST",
+      url: "/chat",
+      headers: { authorization: `Bearer ${userToken}` },
+      payload: {
+        messages: [{ role: "user", content: "Hello" }],
+        knowledge: { enabled: false },
+        ...payload
+      }
+    });
+
+    const first = await send({ promptId: primary.id });
+    expect(first.statusCode, first.body).toBe(200);
+    const { conversationId } = first.json();
+    expect(testState.conversations[0].promptId).toBe(primary.id);
+    expect(mockChat.mock.lastCall?.[0].messages[0]).toMatchObject({
+      role: "system",
+      content: expect.stringContaining("Primary prompt:\nFollow the hotel welcome policy.\n\nReferenced prompt 1:\nUse a warm tone.")
+    });
+
+    await prismaMock.prompt.update({ where: { id: reference.id }, data: { body: "Use a formal tone." } });
+    const followUp = await send({ conversationId });
+    expect(followUp.statusCode, followUp.body).toBe(200);
+    expect(mockChat.mock.lastCall?.[0].messages[0].content).toContain("Use a formal tone.");
+    const savedMessages = testState.messages.filter((message) => message.conversationId === conversationId);
+    expect(savedMessages.filter((message) => message.role === "user").map((message) => message.content))
+      .toEqual(["Hello", "Hello"]);
+    for (const text of ["Follow the hotel welcome policy.", "Use a warm tone.", "Use a formal tone."]) {
+      expect(JSON.stringify(savedMessages)).not.toContain(text);
+      expect(first.body + followUp.body).not.toContain(text);
+    }
   });
 
   it("continues an existing conversation", async () => {

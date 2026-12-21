@@ -577,9 +577,19 @@ export const prismaMock = {
       }
       return prompts.map(promptWithRelations);
     },
-    async findFirst({ where }: any) {
+    async findFirst({ where, select }: any) {
       const prompt = state.prompts.find((p) => promptMatches(p, where));
-      return prompt ? promptWithRelations(prompt) : null;
+      if (!prompt) return null;
+      if (!select?.references) return promptWithRelations(prompt);
+
+      const hotelId = select.references.where.referencedPrompt.hotelId;
+      return {
+        body: prompt.body,
+        references: [...prompt.references].sort((a, b) => a.position - b.position).flatMap((reference) => {
+          const target = state.prompts.find((p) => p.id === reference.referencedPromptId && p.hotelId === hotelId);
+          return target ? [{ referencedPrompt: { body: target.body } }] : [];
+        })
+      };
     },
     async update({ where, data }: any) {
       const prompt = state.prompts.find((p) => p.id === where.id);
@@ -613,7 +623,7 @@ export const prismaMock = {
         title: data.title,
         provider: data.provider,
         model: data.model,
-        promptId: data.prompt?.connect?.id ?? null
+        promptId: data.prompt?.connect?.id ?? data.promptId ?? null
       });
       return select ? Object.fromEntries(Object.keys(select).map((key) => [key, (conversation as any)[key]])) : conversation;
     },
